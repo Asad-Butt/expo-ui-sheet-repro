@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, View, type ViewStyle } from 'react-native';
 
 import { useTheme } from './theme';
+import { WITH_FIX } from './variant';
 
 export function Button({
   label,
@@ -35,6 +36,16 @@ export function Button({
 /** Small note at the bottom of each sheet: what the repro shows and what was expected. */
 export function ReproNote({ issue, expected }: { issue: string; expected: string }) {
   const theme = useTheme();
+  if (WITH_FIX) {
+    return (
+      <View style={[styles.note, { backgroundColor: theme.fixed }]}>
+        <Text style={[styles.noteText, { color: theme.fixedText }]}>
+          <Text style={styles.noteLabel}>With fix · </Text>
+          {expected}
+        </Text>
+      </View>
+    );
+  }
   return (
     <View style={[styles.note, { backgroundColor: theme.note }]}>
       <Text style={[styles.noteText, { color: theme.noteText }]}>

@@ -12,6 +12,8 @@ const light = {
   onAccent: '#FFFFFF',
   note: '#FFF4E5',
   noteText: '#8A4B00',
+  fixed: '#E6F7EE',
+  fixedText: '#0B6B3A',
 };
 
 const dark: typeof light = {
@@ -26,6 +28,8 @@ const dark: typeof light = {
   onAccent: '#FFFFFF',
   note: '#3A2A12',
   noteText: '#FFC98A',
+  fixed: '#123A26',
+  fixedText: '#8FE3B5',
 };
 
 export type Theme = typeof light;
