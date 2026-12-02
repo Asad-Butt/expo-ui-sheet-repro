@@ -1,119 +1,113 @@
-# @expo/ui BottomSheet: repro app
+<div align="center">
 
-A minimal Expo app that reproduces four limitations of the community `BottomSheet` in
-[`@expo/ui`](https://docs.expo.dev/versions/latest/sdk/ui/). It runs on the **canary** release, so
-the results reflect Expo's `main` branch and not an older SDK.
+# Sheet Lab
 
-<p align="center">
-  <img src="media/ios-home.png" width="260" alt="Repro app home screen on iOS" />
-  &nbsp;&nbsp;
-  <img src="media/android-home.png" width="260" alt="Repro app home screen on Android" />
-</p>
+**A reproduction app for four gaps in the community `BottomSheet` of [`@expo/ui`](https://docs.expo.dev/versions/latest/sdk/ui/)**,<br/>
+each shown in a real app screen, with a recording of the current behaviour and of the fix.
 
-| # | Problem | Platform | Demo |
-|---|---|---|---|
-| 1 | [Scrim colour can't be set](#1-scrim-colour) | iOS, Android | [`ScrimDemo.tsx`](src/demos/ScrimDemo.tsx) |
-| 2 | [Corner radius can't be set](#2-corner-radius) | Android | [`CornersDemo.tsx`](src/demos/CornersDemo.tsx) |
-| 3 | [Keyboard covers the focused field](#3-keyboard-covers-the-focused-field) | Android | [`KeyboardDemo.tsx`](src/demos/KeyboardDemo.tsx) |
-| 4 | [Height change jumps instead of animating](#4-height-change-jumps-instead-of-animating) | iOS | [`HeightDemo.tsx`](src/demos/HeightDemo.tsx) |
+<img src="media/home-ios.png" width="250" alt="Sheet Lab on iOS" />
+&nbsp;&nbsp;&nbsp;
+<img src="media/home-android.png" width="250" alt="Sheet Lab on Android" />
 
-Each demo is one self-contained file. The rest of the app (`App.tsx`, `src/ui.tsx`,
-`src/theme.ts`) is only the home screen and shared styling.
+</div>
+
+|   | Problem | Platforms | Screen | Demo |
+|---|---|---|---|---|
+| 1 | [Scrim colour can't be set](#1-scrim-colour) | iOS, Android | Share sheet | [`ScrimDemo.tsx`](src/demos/ScrimDemo.tsx) |
+| 2 | [Corner radius can't be set](#2-corner-radius) | Android | Now playing | [`CornersDemo.tsx`](src/demos/CornersDemo.tsx) |
+| 3 | [Keyboard covers the focused field](#3-keyboard-covers-the-focused-field) | iOS, Android | Checkout form | [`KeyboardDemo.tsx`](src/demos/KeyboardDemo.tsx) |
+| 4 | [Height change jumps instead of animating](#4-height-change-jumps-instead-of-animating) | iOS | Order summary | [`HeightDemo.tsx`](src/demos/HeightDemo.tsx) |
+
+**Before** is stock `@expo/ui` canary (`main` branch). **After** is the same app with the fixes
+applied as a patch ([`with-patch`](../../tree/with-patch) branch), where the note in each sheet
+turns green.
 
 ## Run it
 
 ```sh
 npm install
-npx expo run:ios       # or: npx expo run:android
+npx expo run:ios        # or: npx expo run:android
 ```
 
-Tested with:
+To see the fixes, check out the `with-patch` branch first. Its `npm install` applies
+[`patches/@expo+ui+59.0.0-canary-….patch`](../../tree/with-patch/patches) with `patch-package`.
 
 | | Version |
 |---|---|
-| `expo` | `59.0.0-canary-20261127212423-7d73b0a` |
-| `@expo/ui` | `59.0.0-canary-20261127212423-7d73b0a` |
+| `expo`, `@expo/ui` | `59.0.0-canary-20261127212423-7d73b0a` |
 | `react-native` | `0.89.0-rc.3` |
-| iOS | iPhone 18 Pro simulator, iOS 27.2 (Xcode 27.2) |
+| iOS | iPhone 18 Pro simulator, iOS 27.2 |
 | Android | Emulator, API 35 |
-
-`npx expo-doctor`: 20/20 checks passed.
 
 ---
 
 ## 1. Scrim colour
 
-**Platforms:** iOS, Android · **Demo:** [`src/demos/ScrimDemo.tsx`](src/demos/ScrimDemo.tsx)
+**iOS, Android** · [`src/demos/ScrimDemo.tsx`](src/demos/ScrimDemo.tsx)
 
-The colour of the dim behind the sheet can't be changed.
+The dim behind the sheet can't be changed. iOS has no prop or SwiftUI modifier for it. On
+Android, Compose `ModalBottomSheet` has `scrimColor`, but the community `BottomSheet` doesn't pass
+it through.
 
-- **iOS:** there is no prop or SwiftUI modifier for the sheet's dimming colour.
-- **Android:** Jetpack Compose `ModalBottomSheet` already has `scrimColor`, but the community
-  `BottomSheet` doesn't pass one through, and `backdropComponent` has no effect on native.
+**Fix:** `<BottomSheet scrimColor="rgba(8, 6, 20, 0.6)" />`. On iOS this is a new
+`presentationDimmingColor` modifier; on Android it is forwarded to `ModalBottomSheet`.
 
-**Expected:** a way to set it, for example `<BottomSheet scrimColor="rgba(0, 0, 0, 0.7)" />`.
-
-<p align="center">
-  <img src="media/ios-scrim.png" width="260" alt="iOS: sheet with the default dim" />
-  &nbsp;&nbsp;
-  <img src="media/android-scrim.png" width="260" alt="Android: sheet with the default scrim" />
-</p>
+| | iOS | Android |
+|---|---|---|
+| **Before** | <img src="media/ios-scrim-before.png" width="230" /> | <img src="media/android-scrim-before.png" width="230" /> |
+| **After** | <img src="media/ios-scrim-after.png" width="230" /> | <img src="media/android-scrim-after.png" width="230" /> |
 
 ## 2. Corner radius
 
-**Platform:** Android · **Demo:** [`src/demos/CornersDemo.tsx`](src/demos/CornersDemo.tsx)
+**Android** · [`src/demos/CornersDemo.tsx`](src/demos/CornersDemo.tsx)
 
-The demo asks for 32 dp top corners through `backgroundStyle`, and on iOS through
-`presentationCornerRadius(32)`.
+The sheet asks for 36 dp top corners through `backgroundStyle`. On Android it always keeps
+Material3's default shape, and `ModalBottomSheet` has no shape or radius prop. iOS already works
+with `presentationCornerRadius`.
 
-- **iOS:** works, through the `presentationCornerRadius` modifier.
-- **Android:** the sheet always has Material3's default shape. `ModalBottomSheet` has no shape
-  or radius prop, and the radius in `backgroundStyle` is ignored.
+**Fix:** a `cornerRadius` prop on `ModalBottomSheet`. The community `BottomSheet` maps
+`backgroundStyle`'s top radius to it on Android, and to `presentationCornerRadius` on iOS.
 
-**Expected:** 32 dp top corners on Android too.
-
-<p align="center">
-  <img src="media/ios-corners.png" width="260" alt="iOS: 32 pt corners via presentationCornerRadius" />
-  &nbsp;&nbsp;
-  <img src="media/android-corners.png" width="260" alt="Android: default Material3 corners" />
-</p>
+| Before | After |
+|---|---|
+| <img src="media/android-corners-before.png" width="260" /> | <img src="media/android-corners-after.png" width="260" /> |
 
 ## 3. Keyboard covers the focused field
 
-**Platform:** Android · **Demo:** [`src/demos/KeyboardDemo.tsx`](src/demos/KeyboardDemo.tsx)
+**iOS, Android** · [`src/demos/KeyboardDemo.tsx`](src/demos/KeyboardDemo.tsx)
 
-A form in a `ScrollView` inside the sheet. Tapping **Notes**, the last field, opens the keyboard
-over it. Notes and the Save button below it stay hidden and can't be scrolled into view. The
-`contentWindowInsets` docs say the default insets pad the content clear of the keyboard.
+Tapping **Delivery notes**, the last field of the form, opens the keyboard over it. The field and
+the **Pay** button stay hidden, and scrolling doesn't bring them above the keyboard. On Android
+this happens even with the default `contentWindowInsets`, which are documented to pad the content
+clear of the keyboard.
 
-**Expected:** Notes stays above the keyboard, and Save can be reached by scrolling.
+**Fix:** while the keyboard is up, the sheet gives its scroll view extra room for the part the
+keyboard covers, and scrolls the focused field into view (iOS: in the keyboard's animation).
+No new props.
 
-<p align="center">
-  <img src="media/android-keyboard.gif" width="300" alt="Android: keyboard opens over the focused Notes field" />
-</p>
-
-Steps: open **Keyboard over focused field**, then tap **Notes**.
-Full recording: [`media/android-keyboard.mp4`](media/android-keyboard.mp4).
+| | Before | After |
+|---|---|---|
+| **iOS** | <img src="media/ios-keyboard-before.gif" width="230" /> | <img src="media/ios-keyboard-after.gif" width="230" /> |
+| **Android** | <img src="media/android-keyboard-before.png" width="230" /> | <img src="media/android-keyboard-after.png" width="230" /> |
 
 ## 4. Height change jumps instead of animating
 
-**Platform:** iOS · **Demo:** [`src/demos/HeightDemo.tsx`](src/demos/HeightDemo.tsx)
+**iOS** · [`src/demos/HeightDemo.tsx`](src/demos/HeightDemo.tsx)
 
-The sheet has one height snap point that changes while it is open (`snapPoints={[300]}` →
-`snapPoints={[560]}`, for example because the content grew). The sheet jumps to the new height in
-a single frame. A sheet that follows its content's height can't grow or shrink smoothly.
+The order summary's height snap point changes while the sheet is open (`snapPoints={[420]}` →
+`[540]` when the details are shown). The sheet jumps to the new height in a single frame.
 
-**Expected:** the sheet animates to the new height.
+**Fix:** `presentationDetents(detents, { animateHeightChanges: true })`, which the community
+`BottomSheet` turns on. SwiftUI identifies a `.height(_:)` detent by its value, so a new value
+is a new detent that UIKit switches to without animating. The fix keeps one custom detent whose
+height changes, and animates the change in UIKit.
 
-<p align="center">
-  <img src="media/ios-height.gif" width="300" alt="iOS: the sheet jumps between 300 and 560" />
-</p>
+| Before | After |
+|---|---|
+| <img src="media/ios-height-before.gif" width="260" /> | <img src="media/ios-height-after.gif" width="260" /> |
 
-Steps: open **Height change**, then tap **Grow to 560** and **Shrink to 300**.
-Full recording: [`media/ios-height.mov`](media/ios-height.mov).
+Full recordings are in [`media/`](media).
 
 ---
 
-## License
-
-MIT. See [LICENSE](LICENSE).
+MIT licensed. See [LICENSE](LICENSE).
