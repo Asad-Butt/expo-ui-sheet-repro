@@ -5,6 +5,7 @@
   "dependencies": {
     "@expo/ui": "59.0.0-canary-20261127212423-7d73b0a5db5929e44ff85806b12f925fcf7b731c",
     "expo": "~59.0.0-canary-20261127212423-7d73b0a5db5929e44ff85806b12f925fcf7b731c",
+    "expo-linear-gradient": "59.0.0-canary-20261127212423-7d73b0a5db5929e44ff85806b12f925fcf7b731c",
     "expo-status-bar": "~59.0.0-canary-20261127212423-7d73b0a5db5929e44ff85806b12f925fcf7b731c",
     "react": "19.3.0",
     "react-native": "0.89.0-rc.3",

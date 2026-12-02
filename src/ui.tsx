@@ -1,20 +1,8 @@
+import { LinearGradient } from 'expo-linear-gradient';
 import type { ReactNode } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View, type ViewStyle } from 'react-native';
 
 import { useTheme } from './theme';
-
-export type Platform = 'iOS' | 'Android';
-
-/** Small pill naming the platform a problem happens on. */
-export function PlatformTag({ platform }: { platform: Platform }) {
-  const theme = useTheme();
-  const color = platform === 'iOS' ? theme.ios : theme.android;
-  return (
-    <View style={[styles.tag, { borderColor: color }]}>
-      <Text style={[styles.tagText, { color }]}>{platform}</Text>
-    </View>
-  );
-}
 
 export function Button({
   label,
@@ -37,60 +25,67 @@ export function Button({
         { backgroundColor: primary ? theme.accent : theme.field },
         pressed && styles.pressed,
       ]}>
-      <Text style={[styles.buttonLabel, { color: primary ? theme.accentText : theme.text }]}>
+      <Text style={[styles.buttonLabel, { color: primary ? theme.onAccent : theme.text }]}>
         {label}
       </Text>
     </Pressable>
   );
 }
 
-/** Title, explanation and an "Expected" line shared by every demo sheet. */
-export function SheetHeader({
-  title,
-  description,
-  expected,
-}: {
-  title: string;
-  description: string;
-  expected: string;
-}) {
+/** Small note at the bottom of each sheet: what the repro shows and what was expected. */
+export function ReproNote({ issue, expected }: { issue: string; expected: string }) {
   const theme = useTheme();
   return (
-    <View style={styles.header}>
-      <Text style={[styles.title, { color: theme.text }]}>{title}</Text>
-      <Text style={[styles.body, { color: theme.secondaryText }]}>{description}</Text>
-      <Text style={[styles.body, { color: theme.secondaryText }]}>
-        <Text style={[styles.bold, { color: theme.text }]}>Expected: </Text>
+    <View style={[styles.note, { backgroundColor: theme.note }]}>
+      <Text style={[styles.noteText, { color: theme.noteText }]}>
+        <Text style={styles.noteLabel}>Repro · </Text>
+        {issue}
+      </Text>
+      <Text style={[styles.noteText, { color: theme.noteText }]}>
+        <Text style={styles.noteLabel}>Expected · </Text>
         {expected}
       </Text>
     </View>
   );
 }
 
-export function Row({ children }: { children: ReactNode }) {
-  return <View style={styles.row}>{children}</View>;
+/** Rounded gradient square, used as artwork and avatars. */
+export function Artwork({
+  colors,
+  size,
+  radius = 16,
+  children,
+  style,
+}: {
+  colors: readonly [string, string];
+  size: number;
+  radius?: number;
+  children?: ReactNode;
+  style?: ViewStyle;
+}) {
+  return (
+    <LinearGradient
+      colors={colors}
+      start={{ x: 0, y: 0 }}
+      end={{ x: 1, y: 1 }}
+      style={[{ width: size, height: size, borderRadius: radius }, styles.center, style]}>
+      {children}
+    </LinearGradient>
+  );
 }
 
 const styles = StyleSheet.create({
-  tag: {
-    borderWidth: 1,
-    borderRadius: 999,
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-  },
-  tagText: { fontSize: 12, fontWeight: '600' },
   button: {
-    height: 50,
-    borderRadius: 14,
+    height: 52,
+    borderRadius: 16,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 16,
+    paddingHorizontal: 18,
   },
-  buttonLabel: { fontSize: 16, fontWeight: '600' },
-  pressed: { opacity: 0.7 },
-  header: { gap: 8 },
-  title: { fontSize: 22, fontWeight: '700', letterSpacing: -0.3 },
-  body: { fontSize: 15, lineHeight: 21 },
-  bold: { fontWeight: '600' },
-  row: { flexDirection: 'row', gap: 6 },
+  buttonLabel: { fontSize: 17, fontWeight: '600' },
+  pressed: { opacity: 0.75, transform: [{ scale: 0.98 }] },
+  note: { borderRadius: 14, padding: 12, gap: 4 },
+  noteText: { fontSize: 13, lineHeight: 18 },
+  noteLabel: { fontWeight: '700' },
+  center: { alignItems: 'center', justifyContent: 'center' },
 });

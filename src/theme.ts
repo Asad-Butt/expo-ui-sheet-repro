@@ -1,29 +1,31 @@
 import { useColorScheme } from 'react-native';
 
 const light = {
-  background: '#F2F2F7',
-  card: '#FFFFFF',
-  text: '#0B0B0F',
-  secondaryText: '#6B6B73',
-  border: 'rgba(60, 60, 67, 0.12)',
-  field: '#EFEFF4',
-  accent: '#3B5BFD',
-  accentText: '#FFFFFF',
-  ios: '#0A84FF',
-  android: '#2E9E5B',
+  background: '#F4F3F8',
+  sheet: '#FFFFFF',
+  text: '#0E0E12',
+  secondaryText: '#6E6E78',
+  tertiaryText: '#A1A1AA',
+  separator: 'rgba(60, 60, 67, 0.12)',
+  field: '#F2F1F6',
+  accent: '#5B4BFF',
+  onAccent: '#FFFFFF',
+  note: '#FFF4E5',
+  noteText: '#8A4B00',
 };
 
 const dark: typeof light = {
-  background: '#000000',
-  card: '#1C1C1E',
-  text: '#F5F5F7',
-  secondaryText: '#9A9AA3',
-  border: 'rgba(235, 235, 245, 0.14)',
-  field: '#2C2C2E',
-  accent: '#6E86FF',
-  accentText: '#FFFFFF',
-  ios: '#409CFF',
-  android: '#4CC27D',
+  background: '#0B0B0F',
+  sheet: '#1C1C21',
+  text: '#F4F4F6',
+  secondaryText: '#9C9CA6',
+  tertiaryText: '#6B6B75',
+  separator: 'rgba(235, 235, 245, 0.12)',
+  field: '#2A2A31',
+  accent: '#8B7DFF',
+  onAccent: '#FFFFFF',
+  note: '#3A2A12',
+  noteText: '#FFC98A',
 };
 
 export type Theme = typeof light;
@@ -31,3 +33,11 @@ export type Theme = typeof light;
 export function useTheme(): Theme {
   return useColorScheme() === 'dark' ? dark : light;
 }
+
+/** Gradients for the home cards (top-left → bottom-right). */
+export const gradients = {
+  scrim: ['#FF7A59', '#FF3D7F'],
+  corners: ['#7B61FF', '#3DA5FF'],
+  keyboard: ['#00B894', '#00D2D3'],
+  height: ['#FFB443', '#FF6A3D'],
+} as const;
