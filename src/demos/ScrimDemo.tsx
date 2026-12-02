@@ -21,6 +21,7 @@ export function ScrimDemo({ isOpen, onClose }: DemoProps) {
       index={isOpen ? 0 : -1}
       onClose={onClose}
       enablePanDownToClose
+      scrimColor="rgba(8, 6, 20, 0.6)"
       backgroundStyle={{ backgroundColor: theme.sheet }}>
       <View style={styles.content}>
         <View style={styles.header}>

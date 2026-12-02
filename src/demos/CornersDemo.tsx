@@ -1,5 +1,4 @@
 import { BottomSheet } from '@expo/ui/community/bottom-sheet';
-import { presentationCornerRadius } from '@expo/ui/swift-ui/modifiers';
 import { Platform, StyleSheet, Text, View } from 'react-native';
 
 import { useTheme } from '../theme';
@@ -24,10 +23,9 @@ export function CornersDemo({ isOpen, onClose }: DemoProps) {
       enablePanDownToClose
       backgroundStyle={{
         backgroundColor: theme.sheet,
-        borderTopLeftRadius: RADIUS, // ignored on both platforms
+        borderTopLeftRadius: RADIUS,
         borderTopRightRadius: RADIUS,
-      }}
-      modifiers={Platform.OS === 'ios' ? [presentationCornerRadius(RADIUS)] : undefined}>
+      }}>
       <View style={styles.content}>
         <Artwork colors={['#7B61FF', '#3DA5FF']} size={200} radius={28} style={styles.art}>
           <Text style={styles.artText}>♪</Text>

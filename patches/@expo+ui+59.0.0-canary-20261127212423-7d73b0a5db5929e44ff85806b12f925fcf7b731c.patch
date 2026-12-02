@@ -1,0 +1,1296 @@
+diff --git a/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/ModalBottomSheetView.kt b/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/ModalBottomSheetView.kt
+index d43f4db..1877625 100644
+--- a/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/ModalBottomSheetView.kt
++++ b/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/ModalBottomSheetView.kt
+@@ -1,4 +1,4 @@
+-@file:OptIn(ExperimentalMaterial3Api::class)
++@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+ 
+ package expo.modules.ui
+ 
+@@ -7,8 +7,16 @@ import android.app.Dialog
+ import android.content.Context
+ import android.graphics.Color
+ import android.view.KeyEvent
++import android.view.View
++import android.view.ViewGroup
++import android.view.ViewTreeObserver
++import android.widget.ScrollView
+ import android.view.inputmethod.InputMethodManager
++import androidx.compose.foundation.layout.ExperimentalLayoutApi
+ import androidx.compose.foundation.layout.WindowInsets
++import androidx.compose.foundation.layout.ime
++import androidx.compose.foundation.layout.imeAnimationTarget
++import androidx.compose.foundation.shape.RoundedCornerShape
+ import androidx.compose.material3.BottomSheetDefaults
+ import androidx.compose.material3.ExperimentalMaterial3Api
+ import androidx.compose.material3.MaterialTheme
+@@ -19,12 +27,18 @@ import androidx.compose.material3.rememberModalBottomSheetState
+ import androidx.compose.runtime.Composable
+ import androidx.compose.runtime.DisposableEffect
+ import androidx.compose.runtime.LaunchedEffect
++import androidx.compose.runtime.derivedStateOf
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.remember
++import androidx.compose.runtime.rememberUpdatedState
+ import androidx.compose.runtime.rememberCoroutineScope
+ import androidx.compose.ui.graphics.Color as ComposeColor
+ import androidx.compose.ui.graphics.luminance
+ import androidx.compose.ui.graphics.takeOrElse
++import androidx.compose.ui.platform.LocalDensity
+ import androidx.compose.ui.platform.LocalLayoutDirection
+ import androidx.compose.ui.platform.LocalView
++import androidx.compose.ui.unit.dp
+ import androidx.compose.ui.window.DialogWindowProvider
+ import expo.modules.kotlin.records.Field
+ import expo.modules.kotlin.records.Record
+@@ -47,6 +61,7 @@ data class ModalBottomSheetViewProps(
+   val skipPartiallyExpanded: Boolean = false,
+   val initialFullyExpanded: Boolean = false,
+   val containerColor: Color? = null,
++  val cornerRadius: Float? = null,
+   val contentColor: Color? = null,
+   val scrimColor: Color? = null,
+   val showDragHandle: Boolean = true,
+@@ -97,6 +112,141 @@ private fun ForwardKeyEventsToActivity(activity: Activity?) {
+   }
+ }
+ 
++/** The outermost vertical scroll view under [root], breadth first. */
++private fun findScrollView(root: View): ScrollView? {
++  val queue = ArrayDeque<View>()
++  queue.add(root)
++  while (queue.isNotEmpty()) {
++    val view = queue.removeFirst()
++    if (view is ScrollView) {
++      return view
++    }
++    if (view is ViewGroup) {
++      for (i in 0 until view.childCount) {
++        queue.add(view.getChildAt(i))
++      }
++    }
++  }
++  return null
++}
++
++/**
++ * Keeps a focused text field in the sheet above the keyboard.
++ *
++ * The sheet's React Native content keeps the size React Native gave it, so the keyboard covers
++ * the bottom of a scroll view in the sheet, and the scroll view can't scroll its last fields above
++ * the keyboard. While the keyboard is up, this gives the outermost scroll view extra bottom room
++ * for the part the keyboard covers, and scrolls the focused field into view.
++ */
++private class SheetKeyboardAvoidance(private val sheetView: View) {
++  private var scrollView: ScrollView? = null
++  private var originalPaddingBottom = 0
++  private var originalClipToPadding = true
++
++  /** [keyboardTop] is the keyboard's top edge in screen coordinates, or null when it is hidden. */
++  fun update(keyboardTop: Int?) {
++    if (keyboardTop == null) {
++      restore()
++      return
++    }
++    val scrollView = findScrollView(sheetView) ?: return
++    if (this.scrollView !== scrollView) {
++      restore()
++      this.scrollView = scrollView
++      originalPaddingBottom = scrollView.paddingBottom
++      originalClipToPadding = scrollView.clipToPadding
++    }
++    val location = IntArray(2)
++    scrollView.getLocationOnScreen(location)
++    val covered = (location[1] + scrollView.height - keyboardTop).coerceAtLeast(0)
++    scrollView.clipToPadding = false
++    scrollView.setPadding(
++      scrollView.paddingLeft,
++      scrollView.paddingTop,
++      scrollView.paddingRight,
++      originalPaddingBottom + covered
++    )
++    reveal(keyboardTop)
++  }
++
++  /** Scrolls the focused view, if it is in the scroll view, above [keyboardTop] with a 16dp gap. */
++  fun reveal(keyboardTop: Int) {
++    val scrollView = scrollView ?: return
++    val focused = sheetView.rootView.findFocus() ?: return
++    var parent = focused.parent
++    while (parent != null && parent !== scrollView) {
++      parent = parent.parent
++    }
++    if (parent == null) {
++      return
++    }
++    val location = IntArray(2)
++    scrollView.getLocationOnScreen(location)
++    val scrollTop = location[1]
++    val visibleBottom = minOf(keyboardTop, scrollTop + scrollView.height)
++    focused.getLocationOnScreen(location)
++    val gap = (16 * sheetView.resources.displayMetrics.density).toInt()
++    val fieldBottom = location[1] + focused.height + gap
++    when {
++      fieldBottom > visibleBottom -> scrollView.smoothScrollBy(0, fieldBottom - visibleBottom)
++      location[1] < scrollTop -> scrollView.smoothScrollBy(0, location[1] - scrollTop)
++    }
++  }
++
++  fun restore() {
++    val scrollView = scrollView ?: return
++    scrollView.setPadding(
++      scrollView.paddingLeft,
++      scrollView.paddingTop,
++      scrollView.paddingRight,
++      originalPaddingBottom
++    )
++    scrollView.clipToPadding = originalClipToPadding
++    this.scrollView = null
++  }
++}
++
++/** Runs [SheetKeyboardAvoidance] for the sheet's content while the keyboard is up. */
++@Composable
++private fun AvoidKeyboardInSheet() {
++  val sheetView = LocalView.current
++  val density = LocalDensity.current
++  val avoidance = remember(sheetView) { SheetKeyboardAvoidance(sheetView) }
++  val ime = WindowInsets.ime
++  val imeTarget = WindowInsets.imeAnimationTarget
++  // The keyboard has finished opening: its current height has reached the target height.
++  val keyboardHeight by remember(ime, imeTarget, density) {
++    derivedStateOf {
++      val target = imeTarget.getBottom(density)
++      if (target > 0 && ime.getBottom(density) == target) target else 0
++    }
++  }
++  fun keyboardTop(height: Int): Int? {
++    if (height == 0) {
++      return null
++    }
++    val root = sheetView.rootView
++    val location = IntArray(2)
++    root.getLocationOnScreen(location)
++    return location[1] + root.height - height
++  }
++  val currentKeyboardHeight by rememberUpdatedState(keyboardHeight)
++  LaunchedEffect(keyboardHeight) {
++    sheetView.post { avoidance.update(keyboardTop(keyboardHeight)) }
++  }
++  DisposableEffect(sheetView) {
++    // Moving to another field while the keyboard is up (for example with the Next key).
++    val listener = ViewTreeObserver.OnGlobalFocusChangeListener { _, _ ->
++      keyboardTop(currentKeyboardHeight)?.let { top -> sheetView.post { avoidance.reveal(top) } }
++    }
++    sheetView.viewTreeObserver.addOnGlobalFocusChangeListener(listener)
++    onDispose {
++      sheetView.viewTreeObserver.removeOnGlobalFocusChangeListener(listener)
++      avoidance.restore()
++    }
++  }
++}
++
+ @Composable
+ fun FunctionalComposableScope.ModalBottomSheetContent(
+   props: ModalBottomSheetViewProps,
+@@ -170,6 +320,8 @@ fun FunctionalComposableScope.ModalBottomSheetContent(
+     sheetState = sheetState,
+     onDismissRequest = onDismissRequest,
+     containerColor = resolvedContainerColor,
++    shape = props.cornerRadius?.let { RoundedCornerShape(topStart = it.dp, topEnd = it.dp) }
++      ?: BottomSheetDefaults.ExpandedShape,
+     contentColor = resolvedContentColor,
+     scrimColor = resolvedScrimColor,
+     sheetGesturesEnabled = props.sheetGesturesEnabled,
+@@ -190,6 +342,7 @@ fun FunctionalComposableScope.ModalBottomSheetContent(
+     modifier = ModifierRegistry.applyModifiers(props.modifiers, appContext, composableScope, globalEventDispatcher)
+   ) {
+     ForwardKeyEventsToActivity(appContext.currentActivity)
++    AvoidKeyboardInSheet()
+     Children(UIComposableScope(), filter = { !isSlotView(it) })
+   }
+ 
+diff --git a/node_modules/@expo/ui/build/community/bottom-sheet/BottomSheet.android.js b/node_modules/@expo/ui/build/community/bottom-sheet/BottomSheet.android.js
+index a4ac7c4..d5c8915 100644
+--- a/node_modules/@expo/ui/build/community/bottom-sheet/BottomSheet.android.js
++++ b/node_modules/@expo/ui/build/community/bottom-sheet/BottomSheet.android.js
+@@ -12,6 +12,14 @@ function extractBackgroundColor(backgroundStyle) {
+     if (!backgroundStyle) return undefined;
+     return StyleSheet.flatten(backgroundStyle)?.backgroundColor;
+ }
++// The sheet's top corner radius from `backgroundStyle`: borderTopLeftRadius, then
++// borderTopRightRadius, then borderRadius.
++function extractTopCornerRadius(backgroundStyle) {
++    if (!backgroundStyle) return undefined;
++    const flat = StyleSheet.flatten(backgroundStyle);
++    const radius = flat?.borderTopLeftRadius ?? flat?.borderTopRightRadius ?? flat?.borderRadius;
++    return typeof radius === 'number' ? radius : undefined;
++}
+ function findNearestSnapPointIndex(snapPoints, position) {
+     if (!snapPoints || snapPoints.length === 0) return 0;
+     const parsedTarget = parseSnapPoint(position);
+@@ -37,13 +45,14 @@ function findNearestSnapPointIndex(snapPoints, position) {
+  * @remarks Supports two snap states: partially expanded (~50%) and fully expanded.
+  * `snapToIndex(0)` maps to partial, `snapToIndex(lastIndex)` maps to expanded.
+  */ export function BottomSheet(props) {
+-    const { ref, snapPoints: snapPointsProp, index: indexProp = 0, onChange, onClose, onDismiss, enablePanDownToClose = false, enableDynamicSizing = true, handleComponent, backgroundStyle, modifiers, contentWindowInsets, children } = props;
++    const { ref, snapPoints: snapPointsProp, index: indexProp = 0, onChange, onClose, onDismiss, enablePanDownToClose = false, enableDynamicSizing = true, handleComponent, backgroundStyle, scrimColor, modifiers, contentWindowInsets, children } = props;
+     const { width } = useWindowDimensions();
+     const hasMultipleSnapPoints = snapPointsProp != null && snapPointsProp.length > 1;
+     const fitToContents = enableDynamicSizing && (!snapPointsProp || snapPointsProp.length === 0);
+     const skipPartially = fitToContents || !hasMultipleSnapPoints;
+     const maxIndex = snapPointsProp ? snapPointsProp.length - 1 : 0;
+     const containerColor = extractBackgroundColor(backgroundStyle);
++    const cornerRadius = extractTopCornerRadius(backgroundStyle);
+     const internalContextValue = useMemo(()=>({
+             fitToContents
+         }), [
+@@ -187,6 +196,8 @@ function findNearestSnapPointIndex(snapPoints, position) {
+                     showDragHandle: handleComponent !== null,
+                     sheetGesturesEnabled: enablePanDownToClose,
+                     containerColor: containerColor,
++                    cornerRadius: cornerRadius,
++                    scrimColor: scrimColor,
+                     modifiers: modifiers,
+                     contentWindowInsets: contentWindowInsets,
+                     properties: {
+diff --git a/node_modules/@expo/ui/build/community/bottom-sheet/BottomSheet.ios.js b/node_modules/@expo/ui/build/community/bottom-sheet/BottomSheet.ios.js
+index 7c4e0a3..52195f3 100644
+--- a/node_modules/@expo/ui/build/community/bottom-sheet/BottomSheet.ios.js
++++ b/node_modules/@expo/ui/build/community/bottom-sheet/BottomSheet.ios.js
+@@ -5,7 +5,7 @@ import { BottomSheet as NativeBottomSheet } from '../../swift-ui/BottomSheet';
+ import { Group } from '../../swift-ui/Group';
+ import { Host } from '../../swift-ui/Host';
+ import { RNHostView } from '../../swift-ui/RNHostView';
+-import { interactiveDismissDisabled, presentationBackground, presentationDetents, presentationDragIndicator, presentationSizing } from '../../swift-ui/modifiers/presentationModifiers';
++import { interactiveDismissDisabled, presentationBackground, presentationCornerRadius, presentationDetents, presentationDimmingColor, presentationDragIndicator, presentationSizing } from '../../swift-ui/modifiers/presentationModifiers';
+ import { BottomSheetContext, BottomSheetInternalContext } from './context';
+ import { SheetScrollContextReset } from './scrollContextReset';
+ import { parseSnapPoint } from './types';
+@@ -17,6 +17,14 @@ function extractBackgroundColor(style) {
+     const color = flat?.backgroundColor;
+     return typeof color === 'string' ? color : undefined;
+ }
++// The sheet's top corner radius from `backgroundStyle`: borderTopLeftRadius, then
++// borderTopRightRadius, then borderRadius.
++function extractTopCornerRadius(style) {
++    if (!style) return undefined;
++    const flat = StyleSheet.flatten(style);
++    const radius = flat?.borderTopLeftRadius ?? flat?.borderTopRightRadius ?? flat?.borderRadius;
++    return typeof radius === 'number' ? radius : undefined;
++}
+ function snapPointToDetent(point) {
+     const parsed = parseSnapPoint(point);
+     return parsed.type === 'fraction' ? {
+@@ -71,7 +79,7 @@ function findNearestDetentIndex(detents, position) {
+  *
+  * @remarks Uses SwiftUI's `.sheet()` presentation (modal overlay).
+  */ export function BottomSheet(props) {
+-    const { ref, snapPoints: snapPointsProp, index: indexProp = 0, onChange, onClose, onDismiss, enablePanDownToClose = false, enableDynamicSizing = true, handleComponent, backgroundStyle, modifiers: modifiersProp, children } = props;
++    const { ref, snapPoints: snapPointsProp, index: indexProp = 0, onChange, onClose, onDismiss, enablePanDownToClose = false, enableDynamicSizing = true, handleComponent, backgroundStyle, scrimColor, modifiers: modifiersProp, children } = props;
+     const { width } = useWindowDimensions();
+     const detents = useMemo(()=>{
+         if (!snapPointsProp || snapPointsProp.length === 0) return [
+@@ -187,6 +195,7 @@ function findNearestDetentIndex(detents, position) {
+     ]);
+     const modifiers = useMemo(()=>{
+         const bg = extractBackgroundColor(backgroundStyle);
++        const cornerRadius = extractTopCornerRadius(backgroundStyle);
+         return [
+             ...fitToContents ? // the system choose the width.
+             [
+@@ -199,7 +208,8 @@ function findNearestDetentIndex(detents, position) {
+             ] : [
+                 presentationDetents(detents, {
+                     selection: selectedDetent,
+-                    onSelectionChange: handleDetentChange
++                    onSelectionChange: handleDetentChange,
++                    animateHeightChanges: true
+                 })
+             ],
+             presentationDragIndicator(handleComponent === null ? 'hidden' : 'visible'),
+@@ -207,6 +217,12 @@ function findNearestDetentIndex(detents, position) {
+             ...bg ? [
+                 presentationBackground(bg)
+             ] : [],
++            ...cornerRadius !== undefined ? [
++                presentationCornerRadius(cornerRadius)
++            ] : [],
++            ...scrimColor ? [
++                presentationDimmingColor(scrimColor)
++            ] : [],
+             // The app's modifiers go last, so they can add to or override the ones above.
+             ...modifiersProp ?? []
+         ];
+@@ -218,6 +234,7 @@ function findNearestDetentIndex(detents, position) {
+         handleComponent,
+         enablePanDownToClose,
+         backgroundStyle,
++        scrimColor,
+         modifiersProp
+     ]);
+     return /*#__PURE__*/ _jsx(BottomSheetInternalContext.Provider, {
+diff --git a/node_modules/@expo/ui/build/community/bottom-sheet/types.d.ts b/node_modules/@expo/ui/build/community/bottom-sheet/types.d.ts
+index 3524888..df3b302 100644
+--- a/node_modules/@expo/ui/build/community/bottom-sheet/types.d.ts
++++ b/node_modules/@expo/ui/build/community/bottom-sheet/types.d.ts
+@@ -261,6 +261,13 @@ export interface BottomSheetProps {
+      * On web, the default scrim is always rendered.
+      */
+     backdropComponent?: ComponentType<BottomSheetBackdropProps>;
++    /**
++     * The colour of the dim behind the sheet, for example `rgba(0, 0, 0, 0.6)`.
++     * When omitted, the platform default is used.
++     *
++     * @remarks Not applied on web.
++     */
++    scrimColor?: string;
+     /**
+      * Custom background component.
+      *
+diff --git a/node_modules/@expo/ui/build/jetpack-compose/ModalBottomSheet/index.d.ts b/node_modules/@expo/ui/build/jetpack-compose/ModalBottomSheet/index.d.ts
+index c2297b5..0f7d172 100644
+--- a/node_modules/@expo/ui/build/jetpack-compose/ModalBottomSheet/index.d.ts
++++ b/node_modules/@expo/ui/build/jetpack-compose/ModalBottomSheet/index.d.ts
+@@ -61,6 +61,11 @@ export interface ModalBottomSheetProps {
+      * The background color of the bottom sheet.
+      */
+     containerColor?: ColorValue;
++    /**
++     * The radius, in dp, of the sheet's top corners. When omitted, the sheet uses
++     * Material3's default shape (`BottomSheetDefaults.ExpandedShape`).
++     */
++    cornerRadius?: number;
+     /**
+      * The preferred color of the content inside the bottom sheet.
+      */
+diff --git a/node_modules/@expo/ui/build/swift-ui/modifiers/presentationModifiers.d.ts b/node_modules/@expo/ui/build/swift-ui/modifiers/presentationModifiers.d.ts
+index 568d3b5..e94d199 100644
+--- a/node_modules/@expo/ui/build/swift-ui/modifiers/presentationModifiers.d.ts
++++ b/node_modules/@expo/ui/build/swift-ui/modifiers/presentationModifiers.d.ts
+@@ -1,3 +1,4 @@
++import type { ColorValue } from 'react-native';
+ import { type ModifierConfig } from './createModifier';
+ import { type ShapeStyle } from './shapeStyle';
+ /**
+@@ -25,6 +26,11 @@ export type PresentationDetent = 'medium' | 'large' | {
+ export declare const presentationDetents: (detents: PresentationDetent[], options?: {
+     selection?: PresentationDetent;
+     onSelectionChange?: (detent: PresentationDetent) => void;
++    /**
++     * Animate the sheet to a new value of its first `{ height }` detent instead of jumping to it.
++     * @default false
++     */
++    animateHeightChanges?: boolean;
+ }) => ModifierConfig;
+ /**
+  * Controls the visibility of the drag indicator on a sheet.
+@@ -111,3 +117,9 @@ export type PresentationSizingOptions = {
+  * @see Official [SwiftUI documentation](https://developer.apple.com/documentation/swiftui/view/presentationsizing(_:)).
+  */
+ export declare const presentationSizing: (sizing: PresentationSizingType, options?: PresentationSizingOptions) => ModifierConfig;
++/**
++ * Sets the colour of the dim behind a sheet.
++ * @param color - The colour, for example `rgba(0, 0, 0, 0.6)`.
++ * @platform ios 16.0+
++ */
++export declare const presentationDimmingColor: (color: ColorValue) => ModifierConfig;
+diff --git a/node_modules/@expo/ui/build/swift-ui/modifiers/presentationModifiers.js b/node_modules/@expo/ui/build/swift-ui/modifiers/presentationModifiers.js
+index c9d8e6b..20d702b 100644
+--- a/node_modules/@expo/ui/build/swift-ui/modifiers/presentationModifiers.js
++++ b/node_modules/@expo/ui/build/swift-ui/modifiers/presentationModifiers.js
+@@ -6,13 +6,15 @@ import { resolveShapeStyle } from './shapeStyle';
+  * @param options - Optional settings for tracking the selected detent.
+  * @param options.selection - The currently selected detent.
+  * @param options.onSelectionChange - Callback fired when the user changes the active detent by dragging.
++ * @param options.animateHeightChanges - Animate the sheet to a new value of its first `{ height }` detent instead of jumping to it.
+  * @platform ios 16.0+
+  * @platform tvos 16.0+
+  * @see Official [SwiftUI documentation](https://developer.apple.com/documentation/swiftui/view/presentationdetents(_:selection:)).
+  */ export const presentationDetents = (detents, options)=>{
+     const params = {
+         detents,
+-        selection: options?.selection
++        selection: options?.selection,
++        animateHeightChanges: options?.animateHeightChanges
+     };
+     const { onSelectionChange } = options ?? {};
+     if (onSelectionChange) {
+@@ -91,3 +93,11 @@ documentation](https://developer.apple.com/documentation/swiftui/view/presentati
+     });
+ 
+ //# sourceMappingURL=presentationModifiers.js.map
++
++/**
++ * Sets the colour of the dim behind a sheet.
++ * @param color - The colour, for example `rgba(0, 0, 0, 0.6)`.
++ * @platform ios 16.0+
++ */ export const presentationDimmingColor = (color)=>createModifier('presentationDimmingColor', {
++        color
++    });
+diff --git a/node_modules/@expo/ui/ios/BottomSheetView.swift b/node_modules/@expo/ui/ios/BottomSheetView.swift
+index b331018..2654fe6 100644
+--- a/node_modules/@expo/ui/ios/BottomSheetView.swift
++++ b/node_modules/@expo/ui/ios/BottomSheetView.swift
+@@ -96,9 +96,12 @@ struct BottomSheetView: ExpoSwiftUI.View {
+   @ViewBuilder
+   private var presentedContent: some View {
+     if let background = props.children?.slot("presentationBackground") {
+-      sheetContent.presentationBackground { background }
++      sheetContent
++        .presentationBackground { background }
++        .background(SheetKeyboardAvoidance())
+     } else {
+       sheetContent
++        .background(SheetKeyboardAvoidance())
+     }
+   }
+ 
+@@ -134,3 +137,193 @@ struct BottomSheetView: ExpoSwiftUI.View {
+       }
+   }
+ }
++
++// MARK: - Keyboard avoidance
++
++/**
++ Keeps a focused text field in the sheet above the keyboard.
++
++ The sheet's React Native content keeps the size React Native gave it, so the keyboard covers the
++ bottom of a scroll view in the sheet, and the scroll view can't scroll its last fields above the
++ keyboard. While the keyboard is up, this adds a bottom inset to the outermost scroll view for the
++ part the keyboard covers, and scrolls the focused field into view, in the keyboard's animation.
++ */
++private struct SheetKeyboardAvoidance: UIViewRepresentable {
++  func makeUIView(context: Context) -> KeyboardAvoidanceView {
++    let view = KeyboardAvoidanceView()
++    view.isUserInteractionEnabled = false
++    return view
++  }
++
++  func updateUIView(_ view: KeyboardAvoidanceView, context: Context) {}
++
++  final class KeyboardAvoidanceView: UIView {
++    private weak var scrollView: UIScrollView?
++    private var addedInset: CGFloat = 0
++    private var keyboardFrame: CGRect?
++
++    override func didMoveToWindow() {
++      super.didMoveToWindow()
++      let center = NotificationCenter.default
++      if window == nil {
++        center.removeObserver(self)
++        restore()
++      } else {
++        center.addObserver(
++          self,
++          selector: #selector(keyboardWillChangeFrame(_:)),
++          name: UIResponder.keyboardWillChangeFrameNotification,
++          object: nil
++        )
++        center.addObserver(
++          self,
++          selector: #selector(keyboardWillHide(_:)),
++          name: UIResponder.keyboardWillHideNotification,
++          object: nil
++        )
++        center.addObserver(
++          self,
++          selector: #selector(textDidBeginEditing(_:)),
++          name: UITextField.textDidBeginEditingNotification,
++          object: nil
++        )
++        center.addObserver(
++          self,
++          selector: #selector(textDidBeginEditing(_:)),
++          name: UITextView.textDidBeginEditingNotification,
++          object: nil
++        )
++      }
++    }
++
++    /// The view of the sheet's content: the presented controller's view.
++    private var sheetContentView: UIView? {
++      var responder: UIResponder? = self
++      while let current = responder {
++        if let controller = current as? UIViewController, controller.sheetPresentationController != nil {
++          return controller.view
++        }
++        responder = current.next
++      }
++      return nil
++    }
++
++    /// The outermost vertical scroll view in the sheet, breadth first.
++    private func findScrollView(in root: UIView) -> UIScrollView? {
++      var queue: [UIView] = [root]
++      while !queue.isEmpty {
++        let view = queue.removeFirst()
++        if let scrollView = view as? UIScrollView, !(view is UITextView),
++           scrollView.contentSize.height > 0 || scrollView.bounds.height > 0 {
++          return scrollView
++        }
++        queue.append(contentsOf: view.subviews)
++      }
++      return nil
++    }
++
++    private func findFirstResponder(in view: UIView) -> UIView? {
++      if view.isFirstResponder {
++        return view
++      }
++      for subview in view.subviews {
++        if let responder = findFirstResponder(in: subview) {
++          return responder
++        }
++      }
++      return nil
++    }
++
++    @objc private func keyboardWillChangeFrame(_ notification: Notification) {
++      guard let window, let end = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else {
++        return
++      }
++      let frame = window.convert(end, from: nil)
++      guard frame.minY < window.bounds.maxY else {
++        return
++      }
++      keyboardFrame = frame
++      animate(alongside: notification) { self.apply() }
++    }
++
++    @objc private func keyboardWillHide(_ notification: Notification) {
++      keyboardFrame = nil
++      animate(alongside: notification) { self.restore() }
++    }
++
++    @objc private func textDidBeginEditing(_ notification: Notification) {
++      // Moving to another field while the keyboard is up (for example with the Return key).
++      guard keyboardFrame != nil, let field = notification.object as? UIView, let scrollView,
++            field.isDescendant(of: scrollView) else {
++        return
++      }
++      UIView.animate(withDuration: 0.25) { self.reveal(field) }
++    }
++
++    private func animate(alongside notification: Notification, _ changes: @escaping () -> Void) {
++      let duration = notification.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double ?? 0.25
++      let curve = notification.userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey] as? UInt ?? 7
++      // Let the sheet lay out for the keyboard first, so the frames below are final.
++      DispatchQueue.main.async {
++        self.window?.layoutIfNeeded()
++        UIView.animate(
++          withDuration: duration,
++          delay: 0,
++          options: UIView.AnimationOptions(rawValue: curve << 16),
++          animations: changes
++        )
++      }
++    }
++
++    private func apply() {
++      guard let window, let keyboardFrame, let content = sheetContentView,
++            let scrollView = findScrollView(in: content) else {
++        return
++      }
++      if self.scrollView !== scrollView {
++        restore()
++        self.scrollView = scrollView
++      }
++      let scrollFrame = scrollView.convert(scrollView.bounds, to: window)
++      let covered = max(0, scrollFrame.maxY - keyboardFrame.minY)
++      scrollView.contentInset.bottom += covered - addedInset
++      scrollView.verticalScrollIndicatorInsets.bottom += covered - addedInset
++      addedInset = covered
++      if let field = findFirstResponder(in: scrollView) {
++        reveal(field)
++      }
++    }
++
++    /// Scrolls `field` into the part of the scroll view above the keyboard, with a 16pt gap.
++    private func reveal(_ field: UIView) {
++      guard let scrollView else {
++        return
++      }
++      let visibleHeight = scrollView.bounds.height - scrollView.adjustedContentInset.bottom
++      let fieldFrame = field.convert(field.bounds, to: scrollView)
++      let fieldBottom = fieldFrame.maxY + 16 - scrollView.contentOffset.y
++      let fieldTop = fieldFrame.minY - scrollView.contentOffset.y
++      var offset = scrollView.contentOffset
++      if fieldBottom > visibleHeight {
++        offset.y += fieldBottom - visibleHeight
++      } else if fieldTop < 0 {
++        offset.y += fieldTop
++      } else {
++        return
++      }
++      let maxOffset = scrollView.contentSize.height + scrollView.adjustedContentInset.bottom - scrollView.bounds.height
++      offset.y = min(max(offset.y, -scrollView.adjustedContentInset.top), max(maxOffset, 0))
++      scrollView.contentOffset = offset
++    }
++
++    private func restore() {
++      guard let scrollView else {
++        return
++      }
++      scrollView.contentInset.bottom -= addedInset
++      scrollView.verticalScrollIndicatorInsets.bottom -= addedInset
++      addedInset = 0
++      self.scrollView = nil
++    }
++  }
++}
+diff --git a/node_modules/@expo/ui/ios/Modifiers/PresentationModifiers.swift b/node_modules/@expo/ui/ios/Modifiers/PresentationModifiers.swift
+index 1a8713d..0460d91 100644
+--- a/node_modules/@expo/ui/ios/Modifiers/PresentationModifiers.swift
++++ b/node_modules/@expo/ui/ios/Modifiers/PresentationModifiers.swift
+@@ -41,31 +41,19 @@ private func parsePresentationDetent(_ detent: Either<PresentationDetentPreset,
+ internal struct PresentationDetentsModifier: EventDispatchingViewModifier, Record {
+   @Field var detents: [Either<PresentationDetentPreset, PresentationDetentItem>]?
+   @Field var selection: Either<PresentationDetentPreset, PresentationDetentItem>?
++  /// When the value of the first height detent changes, animate the sheet to the new height
++  /// instead of jumping to it.
++  @Field var animateHeightChanges: Bool = false
+   var eventDispatcher: EventDispatcher?
+ 
+   init() {}
+ 
+-  @available(iOS 16.0, tvOS 16.0, *)
+-  private func parseDetents() -> Set<PresentationDetent> {
+-    guard let detents, !detents.isEmpty else {
+-      return [.large]
+-    }
+-
+-    var result: Set<PresentationDetent> = []
+-    for detent in detents {
+-      if let parsed = parsePresentationDetent(detent) {
+-        result.insert(parsed)
+-      }
+-    }
+-    return result.isEmpty ? [.large] : result
+-  }
+-
+   func body(content: Content) -> some View {
+     if #available(iOS 16.0, tvOS 16.0, *) {
+       PresentationDetentsSelectionView(
+-        detents: parseDetents(),
+         rawDetents: detents ?? [],
+-        initialSelection: selection.flatMap { parsePresentationDetent($0) },
++        rawSelection: selection,
++        animateHeightChanges: animateHeightChanges,
+         eventDispatcher: eventDispatcher
+       ) {
+         content
+@@ -76,27 +64,6 @@ internal struct PresentationDetentsModifier: EventDispatchingViewModifier, Recor
+   }
+ }
+ 
+-@available(iOS 16.0, tvOS 16.0, *)
+-private func buildDetentSerializationMap(
+-  from rawDetents: [Either<PresentationDetentPreset, PresentationDetentItem>]
+-) -> [PresentationDetent: Any] {
+-  var map: [PresentationDetent: Any] = [:]
+-  for raw in rawDetents {
+-    if let parsed = parsePresentationDetent(raw) {
+-      if let preset: PresentationDetentPreset = raw.get() {
+-        map[parsed] = preset.rawValue
+-      } else if let item: PresentationDetentItem = raw.get() {
+-        if let fraction = item.fraction {
+-          map[parsed] = ["fraction": fraction]
+-        } else if let height = item.height {
+-          map[parsed] = ["height": height]
+-        }
+-      }
+-    }
+-  }
+-  return map
+-}
+-
+ @available(iOS 16.0, tvOS 16.0, *)
+ private struct PresentationDetentsSelectionView<WrappedContent: View>: View {
+   let detents: Set<PresentationDetent>
+@@ -104,30 +71,92 @@ private struct PresentationDetentsSelectionView<WrappedContent: View>: View {
+   let initialSelection: PresentationDetent?
+   let eventDispatcher: EventDispatcher?
+   let wrappedContent: WrappedContent
++  /// The value of the first height detent when `animateHeightChanges` is on. That detent is then
++  /// this view's `AnimatedHeightDetent` slot instead of a `.height(_:)` detent.
++  let animatedHeight: CGFloat?
+ 
+   @State private var selectedDetent: PresentationDetent
++  @StateObject private var slot = AnimatedHeightSlot()
+ 
+   init(
+-    detents: Set<PresentationDetent>,
+     rawDetents: [Either<PresentationDetentPreset, PresentationDetentItem>],
+-    initialSelection: PresentationDetent?,
++    rawSelection: Either<PresentationDetentPreset, PresentationDetentItem>?,
++    animateHeightChanges: Bool,
+     eventDispatcher: EventDispatcher?,
+     @ViewBuilder content: () -> WrappedContent
+   ) {
+-    self.detents = detents
+-    self.detentSerializationMap = buildDetentSerializationMap(from: rawDetents)
+-    self.initialSelection = initialSelection
+     self.eventDispatcher = eventDispatcher
+     self.wrappedContent = content()
++    let animatedHeight: CGFloat? = animateHeightChanges
++      ? rawDetents.lazy.compactMap { raw -> CGFloat? in
++        guard let item: PresentationDetentItem = raw.get(), item.fraction == nil else {
++          return nil
++        }
++        return item.height.map { CGFloat($0) }
++      }.first
++      : nil
++    self.animatedHeight = animatedHeight
++
++    // The animated height detent is resolved to a placeholder here, because the slot (a
++    // @StateObject) can't be read in init. `body` swaps the placeholder for the slot's detent.
++    func resolve(_ raw: Either<PresentationDetentPreset, PresentationDetentItem>) -> PresentationDetent? {
++      if let animatedHeight, let item: PresentationDetentItem = raw.get(), item.fraction == nil,
++         item.height.map({ CGFloat($0) }) == animatedHeight {
++        return AnimatedHeightSlot.placeholder
++      }
++      return parsePresentationDetent(raw)
++    }
++
++    var detents: Set<PresentationDetent> = []
++    var map: [PresentationDetent: Any] = [:]
++    for raw in rawDetents {
++      guard let parsed = resolve(raw) else {
++        continue
++      }
++      detents.insert(parsed)
++      if let preset: PresentationDetentPreset = raw.get() {
++        map[parsed] = preset.rawValue
++      } else if let item: PresentationDetentItem = raw.get() {
++        if let fraction = item.fraction {
++          map[parsed] = ["fraction": fraction]
++        } else if let height = item.height {
++          map[parsed] = ["height": height]
++        }
++      }
++    }
++    self.detents = detents.isEmpty ? [.large] : detents
++    self.detentSerializationMap = map
++    let initialSelection = rawSelection.flatMap { resolve($0) }
++    self.initialSelection = initialSelection
+     // Default to the first detent in the ordered array, not `detents.first` (the Set's order is
+     // randomized per process), so the sheet always opens at the same detent.
+-    let firstOrderedDetent = rawDetents.compactMap { parsePresentationDetent($0) }.first
++    let firstOrderedDetent = rawDetents.compactMap { resolve($0) }.first
+     self._selectedDetent = State(initialValue: initialSelection ?? firstOrderedDetent ?? .large)
+   }
+ 
++  /// Swaps the placeholder for this view's slot detent.
++  private func resolved(_ detent: PresentationDetent) -> PresentationDetent {
++    detent == AnimatedHeightSlot.placeholder ? slot.detent : detent
++  }
++
+   var body: some View {
+-    wrappedContent
+-      .presentationDetents(detents, selection: $selectedDetent)
++    if let animatedHeight, slot.height == 0 {
++      // The first value: the sheet isn't on screen yet, so there is nothing to animate.
++      slot.height = animatedHeight
++    }
++    return wrappedContent
++      .presentationDetents(
++        Set(detents.map(resolved)),
++        selection: Binding(
++          get: { resolved(selectedDetent) },
++          set: { selectedDetent = $0 == slot.detent ? AnimatedHeightSlot.placeholder : $0 }
++        )
++      )
++      .background {
++        if let animatedHeight {
++          AnimatedHeightUpdater(slot: slot, height: animatedHeight)
++        }
++      }
+       .onChange(of: selectedDetent) { newDetent in
+         if let serialized = detentSerializationMap[newDetent] {
+           eventDispatcher?(["presentationDetents": ["detent": serialized]])
+@@ -141,6 +170,125 @@ private struct PresentationDetentsSelectionView<WrappedContent: View>: View {
+   }
+ }
+ 
++// MARK: - Animated height detent
++
++/// SwiftUI identifies a `.height(_:)` detent by its value. A new value is a different detent, and
++/// UIKit switches to it without an animation, so the sheet jumps. An animated height detent is
++/// instead one of four custom detent types that read their height from here. Its identity never
++/// changes, and `AnimatedHeightUpdater` animates a new value with the sheet's own animation.
++///
++/// A custom detent is a type, so there is one static slot per type; four allow four sheets with an
++/// animated height detent at the same time (for example stacked sheets).
++@available(iOS 16.0, tvOS 16.0, *)
++private final class AnimatedHeightSlot: ObservableObject {
++  fileprivate static var heights: [CGFloat] = [0, 0, 0, 0]
++  private static var inUse: Set<Int> = []
++  /// Stands in for the slot's detent until `body` can read the slot. Never used as a real detent.
++  static let placeholder = PresentationDetent.height(-1)
++
++  let index: Int
++
++  var height: CGFloat {
++    get { Self.heights[index] }
++    set { Self.heights[index] = newValue }
++  }
++
++  var detent: PresentationDetent {
++    switch index {
++    case 0: return .custom(AnimatedHeightDetent0.self)
++    case 1: return .custom(AnimatedHeightDetent1.self)
++    case 2: return .custom(AnimatedHeightDetent2.self)
++    default: return .custom(AnimatedHeightDetent3.self)
++    }
++  }
++
++  init() {
++    index = (0..<4).first { !Self.inUse.contains($0) } ?? 3
++    Self.inUse.insert(index)
++    Self.heights[index] = 0
++  }
++
++  deinit {
++    Self.inUse.remove(index)
++  }
++}
++
++@available(iOS 16.0, tvOS 16.0, *)
++private struct AnimatedHeightDetent0: CustomPresentationDetent {
++  static func height(in context: Context) -> CGFloat? {
++    min(AnimatedHeightSlot.heights[0], context.maxDetentValue)
++  }
++}
++
++@available(iOS 16.0, tvOS 16.0, *)
++private struct AnimatedHeightDetent1: CustomPresentationDetent {
++  static func height(in context: Context) -> CGFloat? {
++    min(AnimatedHeightSlot.heights[1], context.maxDetentValue)
++  }
++}
++
++@available(iOS 16.0, tvOS 16.0, *)
++private struct AnimatedHeightDetent2: CustomPresentationDetent {
++  static func height(in context: Context) -> CGFloat? {
++    min(AnimatedHeightSlot.heights[2], context.maxDetentValue)
++  }
++}
++
++@available(iOS 16.0, tvOS 16.0, *)
++private struct AnimatedHeightDetent3: CustomPresentationDetent {
++  static func height(in context: Context) -> CGFloat? {
++    min(AnimatedHeightSlot.heights[3], context.maxDetentValue)
++  }
++}
++
++/// A zero-size view inside the sheet. When the height changes, it writes the new value to the
++/// slot and asks the sheet to re-read its detents inside the sheet's own animation.
++@available(iOS 16.0, tvOS 16.0, *)
++private struct AnimatedHeightUpdater: UIViewRepresentable {
++  let slot: AnimatedHeightSlot
++  let height: CGFloat
++
++  func makeUIView(context: Context) -> UIView {
++    let view = UIView()
++    view.isUserInteractionEnabled = false
++    return view
++  }
++
++  func updateUIView(_ view: UIView, context: Context) {
++    guard slot.height != height else {
++      return
++    }
++    slot.height = height
++    guard let sheet = Self.findSheet(from: view) else {
++      return
++    }
++    guard view.window != nil else {
++      sheet.invalidateDetents()
++      return
++    }
++    // The sheet's frame has to change inside the animation, so lay out its container there.
++    // A critically damped spring that settles in about 0.4s, close to the sheet's own movement.
++    let timing = UISpringTimingParameters(mass: 1, stiffness: 300, damping: 34.6, initialVelocity: .zero)
++    let animator = UIViewPropertyAnimator(duration: 0.4, timingParameters: timing)
++    animator.addAnimations {
++      sheet.invalidateDetents()
++      sheet.containerView?.layoutIfNeeded()
++    }
++    animator.startAnimation()
++  }
++
++  private static func findSheet(from view: UIView) -> UISheetPresentationController? {
++    var responder: UIResponder? = view
++    while let current = responder {
++      if let controller = current as? UIViewController, let sheet = controller.sheetPresentationController {
++        return sheet
++      }
++      responder = current.next
++    }
++    return nil
++  }
++}
++
+ // MARK: - Presentation Drag Indicator
+ 
+ internal struct PresentationDragIndicatorModifier: ViewModifier, Record {
+@@ -224,6 +372,145 @@ internal struct PresentationBackgroundModifier: ViewModifier, Record {
+   }
+ }
+ 
++// MARK: - Presentation Dimming Color
++
++/// Sets the colour of the dim behind a sheet. SwiftUI has no API for it, so this recolours
++/// UIKit's dimming views and keeps their fade in and out. On iOS 26 and later, a sheet that
++/// covers another sheet also dims the presenter, with a second dimming view inside the
++/// presenter's drop shadow view; both are recoloured.
++private struct SheetDimmingColorView: UIViewRepresentable {
++  let color: UIColor
++
++  func makeUIView(context: Context) -> DimmingColorView {
++    let view = DimmingColorView()
++    view.isUserInteractionEnabled = false
++    return view
++  }
++
++  func updateUIView(_ view: DimmingColorView, context: Context) {
++    view.color = color
++    view.apply()
++  }
++
++  final class DimmingColorView: UIView {
++    var color: UIColor = .clear
++    private var observed: [UIView] = []
++    private var isApplying = false
++
++    override func didMoveToWindow() {
++      super.didMoveToWindow()
++      if window == nil {
++        stopObserving()
++      } else {
++        apply()
++      }
++    }
++
++    override func layoutSubviews() {
++      super.layoutSubviews()
++      apply()
++    }
++
++    deinit {
++      stopObserving()
++    }
++
++    private static func isView(_ view: UIView, named name: String) -> Bool {
++      String(describing: type(of: view)).contains(name)
++    }
++
++    private func findDimmingViews() -> [UIView] {
++      var found: [UIView] = []
++      // The sheet's own dimming view: a sibling of the nearest ancestor that has one.
++      var ancestor: UIView? = self
++      while let view = ancestor, let parent = view.superview {
++        if let dimming = parent.subviews.first(where: { $0 !== view && Self.isView($0, named: "DimmingView") }) {
++          found.append(dimming)
++          break
++        }
++        ancestor = parent
++      }
++      // The presenter's dimming view: inside the drop shadow view around the presenter's view.
++      var responder: UIResponder? = self
++      while let current = responder, !(current is UIViewController) {
++        responder = current.next
++      }
++      var presenterView = (responder as? UIViewController)?.presentingViewController?.viewIfLoaded
++      while let view = presenterView {
++        if Self.isView(view, named: "DropShadowView") {
++          if let dimming = view.subviews.first(where: { Self.isView($0, named: "DimmingView") }),
++             !found.contains(dimming) {
++            found.append(dimming)
++          }
++          break
++        }
++        presenterView = view.superview
++      }
++      return found
++    }
++
++    private func stopObserving() {
++      for view in observed {
++        view.removeObserver(self, forKeyPath: "backgroundColor")
++      }
++      observed.removeAll()
++    }
++
++    override func observeValue(
++      forKeyPath keyPath: String?,
++      of object: Any?,
++      change: [NSKeyValueChangeKey: Any]?,
++      context: UnsafeMutableRawPointer?
++    ) {
++      guard keyPath == "backgroundColor", !isApplying else {
++        return
++      }
++      // UIKit sets its own colour when it fades a dimming view in. Start that fade from a clear
++      // version of `color`, so the dim fades in to `color` instead of jumping to it.
++      let wasClear = ((change?[.oldKey] as? UIColor)?.cgColor.alpha ?? 0) == 0
++      apply(fadingIn: wasClear ? object as? UIView : nil)
++    }
++
++    func apply(fadingIn: UIView? = nil) {
++      guard window != nil, !isApplying else {
++        return
++      }
++      isApplying = true
++      defer { isApplying = false }
++      if observed.isEmpty {
++        observed = findDimmingViews()
++        for view in observed {
++          view.addObserver(self, forKeyPath: "backgroundColor", options: [.old, .new], context: nil)
++        }
++      }
++      for view in observed {
++        // A clear dimming view is hidden (fading out, or not dimming); leave it alone.
++        guard let current = view.backgroundColor, current.cgColor.alpha > 0, current != color else {
++          continue
++        }
++        if view === fadingIn {
++          UIView.performWithoutAnimation {
++            view.backgroundColor = color.withAlphaComponent(0)
++          }
++        }
++        view.backgroundColor = color
++      }
++    }
++  }
++}
++
++internal struct PresentationDimmingColorModifier: ViewModifier, Record {
++  @Field var color: Color?
++
++  func body(content: Content) -> some View {
++    if let color {
++      content.background(SheetDimmingColorView(color: UIColor(color)))
++    } else {
++      content
++    }
++  }
++}
++
+ // MARK: - Presentation Sizing
+ 
+ internal enum PresentationSizingOption: String, Enumerable {
+diff --git a/node_modules/@expo/ui/ios/Modifiers/ViewModifierRegistry.swift b/node_modules/@expo/ui/ios/Modifiers/ViewModifierRegistry.swift
+index cf511c8..9ca4c42 100644
+--- a/node_modules/@expo/ui/ios/Modifiers/ViewModifierRegistry.swift
++++ b/node_modules/@expo/ui/ios/Modifiers/ViewModifierRegistry.swift
+@@ -2273,6 +2273,8 @@ extension ViewModifierRegistry {
+ 
+     register("presentationBackground", PresentationBackgroundModifier.self)
+ 
++    register("presentationDimmingColor", PresentationDimmingColorModifier.self)
++
+     register("presentationSizing", PresentationSizingModifier.self)
+ 
+     register("listStyle", ListStyleModifier.self)
+diff --git a/node_modules/@expo/ui/src/community/bottom-sheet/BottomSheet.android.tsx b/node_modules/@expo/ui/src/community/bottom-sheet/BottomSheet.android.tsx
+index b19db95..968f57c 100644
+--- a/node_modules/@expo/ui/src/community/bottom-sheet/BottomSheet.android.tsx
++++ b/node_modules/@expo/ui/src/community/bottom-sheet/BottomSheet.android.tsx
+@@ -18,6 +18,17 @@ function extractBackgroundColor(
+   return (StyleSheet.flatten(backgroundStyle) as any)?.backgroundColor;
+ }
+ 
++// The sheet's top corner radius from `backgroundStyle`: `borderTopLeftRadius`, then
++// `borderTopRightRadius`, then `borderRadius`.
++function extractTopCornerRadius(
++  backgroundStyle: BottomSheetProps['backgroundStyle']
++): number | undefined {
++  if (!backgroundStyle) return undefined;
++  const flat = StyleSheet.flatten(backgroundStyle);
++  const radius = flat?.borderTopLeftRadius ?? flat?.borderTopRightRadius ?? flat?.borderRadius;
++  return typeof radius === 'number' ? radius : undefined;
++}
++
+ function findNearestSnapPointIndex(
+   snapPoints: BottomSheetProps['snapPoints'],
+   position: string | number
+@@ -64,6 +75,7 @@ export function BottomSheet(props: BottomSheetProps) {
+     enableDynamicSizing = true,
+     handleComponent,
+     backgroundStyle,
++    scrimColor,
+     modifiers,
+     contentWindowInsets,
+     children,
+@@ -75,6 +87,7 @@ export function BottomSheet(props: BottomSheetProps) {
+   const skipPartially = fitToContents || !hasMultipleSnapPoints;
+   const maxIndex = snapPointsProp ? snapPointsProp.length - 1 : 0;
+   const containerColor = extractBackgroundColor(backgroundStyle);
++  const cornerRadius = extractTopCornerRadius(backgroundStyle);
+   const internalContextValue = useMemo(() => ({ fitToContents }), [fitToContents]);
+   const clampIndex = useCallback(
+     (index: number) => Math.min(Math.max(index, 0), maxIndex),
+@@ -203,6 +216,8 @@ export function BottomSheet(props: BottomSheetProps) {
+             showDragHandle={handleComponent !== null}
+             sheetGesturesEnabled={enablePanDownToClose}
+             containerColor={containerColor}
++            cornerRadius={cornerRadius}
++            scrimColor={scrimColor}
+             modifiers={modifiers}
+             contentWindowInsets={contentWindowInsets}
+             properties={{
+diff --git a/node_modules/@expo/ui/src/community/bottom-sheet/BottomSheet.ios.tsx b/node_modules/@expo/ui/src/community/bottom-sheet/BottomSheet.ios.tsx
+index a927566..1483c40 100644
+--- a/node_modules/@expo/ui/src/community/bottom-sheet/BottomSheet.ios.tsx
++++ b/node_modules/@expo/ui/src/community/bottom-sheet/BottomSheet.ios.tsx
+@@ -10,7 +10,9 @@ import {
+   type PresentationDetent,
+   interactiveDismissDisabled,
+   presentationBackground,
++  presentationCornerRadius,
+   presentationDetents,
++  presentationDimmingColor,
+   presentationDragIndicator,
+   presentationSizing,
+ } from '../../swift-ui/modifiers/presentationModifiers';
+@@ -30,6 +32,15 @@ function extractBackgroundColor(style: StyleProp<ViewStyle>): string | undefined
+   return typeof color === 'string' ? color : undefined;
+ }
+ 
++// The sheet's top corner radius from `backgroundStyle`: `borderTopLeftRadius`, then
++// `borderTopRightRadius`, then `borderRadius`.
++function extractTopCornerRadius(style: StyleProp<ViewStyle>): number | undefined {
++  if (!style) return undefined;
++  const flat = StyleSheet.flatten(style) as ViewStyle | undefined;
++  const radius = flat?.borderTopLeftRadius ?? flat?.borderTopRightRadius ?? flat?.borderRadius;
++  return typeof radius === 'number' ? radius : undefined;
++}
++
+ function snapPointToDetent(point: string | number): PresentationDetent {
+   const parsed = parseSnapPoint(point);
+   return parsed.type === 'fraction' ? { fraction: parsed.value } : { height: parsed.value };
+@@ -92,6 +103,7 @@ export function BottomSheet(props: BottomSheetProps) {
+     enableDynamicSizing = true,
+     handleComponent,
+     backgroundStyle,
++    scrimColor,
+     modifiers: modifiersProp,
+     children,
+   } = props;
+@@ -213,6 +225,7 @@ export function BottomSheet(props: BottomSheetProps) {
+ 
+   const modifiers = useMemo(() => {
+     const bg = extractBackgroundColor(backgroundStyle);
++    const cornerRadius = extractTopCornerRadius(backgroundStyle);
+     return [
+       ...(fitToContents
+         ? // Fits the sheet height to the content (iPad opens near full height otherwise) and lets
+@@ -222,11 +235,14 @@ export function BottomSheet(props: BottomSheetProps) {
+             presentationDetents(detents, {
+               selection: selectedDetent,
+               onSelectionChange: handleDetentChange,
++              animateHeightChanges: true,
+             }),
+           ]),
+       presentationDragIndicator(handleComponent === null ? 'hidden' : 'visible'),
+       interactiveDismissDisabled(!enablePanDownToClose),
+       ...(bg ? [presentationBackground(bg)] : []),
++      ...(cornerRadius !== undefined ? [presentationCornerRadius(cornerRadius)] : []),
++      ...(scrimColor ? [presentationDimmingColor(scrimColor)] : []),
+       // The app's modifiers go last, so they can add to or override the ones above.
+       ...(modifiersProp ?? []),
+     ];
+@@ -238,6 +254,7 @@ export function BottomSheet(props: BottomSheetProps) {
+     handleComponent,
+     enablePanDownToClose,
+     backgroundStyle,
++    scrimColor,
+     modifiersProp,
+   ]);
+ 
+diff --git a/node_modules/@expo/ui/src/community/bottom-sheet/types.ts b/node_modules/@expo/ui/src/community/bottom-sheet/types.ts
+index 7396652..0704db2 100644
+--- a/node_modules/@expo/ui/src/community/bottom-sheet/types.ts
++++ b/node_modules/@expo/ui/src/community/bottom-sheet/types.ts
+@@ -299,6 +299,14 @@ export interface BottomSheetProps {
+    */
+   backdropComponent?: ComponentType<BottomSheetBackdropProps>;
+ 
++  /**
++   * The colour of the dim behind the sheet, for example `rgba(0, 0, 0, 0.6)`.
++   * When omitted, the platform default is used.
++   *
++   * @remarks Not applied on web.
++   */
++  scrimColor?: string;
++
+   /**
+    * Custom background component.
+    *
+diff --git a/node_modules/@expo/ui/src/jetpack-compose/ModalBottomSheet/index.tsx b/node_modules/@expo/ui/src/jetpack-compose/ModalBottomSheet/index.tsx
+index 1755ee1..3c8100b 100644
+--- a/node_modules/@expo/ui/src/jetpack-compose/ModalBottomSheet/index.tsx
++++ b/node_modules/@expo/ui/src/jetpack-compose/ModalBottomSheet/index.tsx
+@@ -76,6 +76,11 @@ export interface ModalBottomSheetProps {
+    * The background color of the bottom sheet.
+    */
+   containerColor?: ColorValue;
++  /**
++   * The radius, in dp, of the sheet's top corners. When omitted, the sheet uses Material3's
++   * default shape (`BottomSheetDefaults.ExpandedShape`).
++   */
++  cornerRadius?: number;
+   /**
+    * The preferred color of the content inside the bottom sheet.
+    */
+diff --git a/node_modules/@expo/ui/src/swift-ui/modifiers/presentationModifiers.ts b/node_modules/@expo/ui/src/swift-ui/modifiers/presentationModifiers.ts
+index ca7fdbe..e403193 100644
+--- a/node_modules/@expo/ui/src/swift-ui/modifiers/presentationModifiers.ts
++++ b/node_modules/@expo/ui/src/swift-ui/modifiers/presentationModifiers.ts
+@@ -1,3 +1,5 @@
++import type { ColorValue } from 'react-native';
++
+ import {
+   createModifier,
+   createModifierWithEventListener,
+@@ -20,6 +22,8 @@ export type PresentationDetent = 'medium' | 'large' | { fraction: number } | { h
+  * @param options - Optional settings for tracking the selected detent.
+  * @param options.selection - The currently selected detent.
+  * @param options.onSelectionChange - Callback fired when the user changes the active detent by dragging.
++ * @param options.animateHeightChanges - Animate the sheet to a new value of its first `{ height }`
++ * detent instead of jumping to it. Defaults to `false`.
+  * @platform ios 16.0+
+  * @platform tvos 16.0+
+  * @see Official [SwiftUI documentation](https://developer.apple.com/documentation/swiftui/view/presentationdetents(_:selection:)).
+@@ -29,9 +33,14 @@ export const presentationDetents = (
+   options?: {
+     selection?: PresentationDetent;
+     onSelectionChange?: (detent: PresentationDetent) => void;
++    animateHeightChanges?: boolean;
+   }
+ ): ModifierConfig => {
+-  const params = { detents, selection: options?.selection };
++  const params = {
++    detents,
++    selection: options?.selection,
++    animateHeightChanges: options?.animateHeightChanges,
++  };
+ 
+   const { onSelectionChange } = options ?? {};
+   if (onSelectionChange) {
+@@ -155,3 +164,11 @@ export const presentationSizing = (
+   sizing: PresentationSizingType,
+   options?: PresentationSizingOptions
+ ) => createModifier('presentationSizing', { sizing, ...options });
++
++/**
++ * Sets the colour of the dim behind a sheet.
++ * @param color - The colour, for example `rgba(0, 0, 0, 0.6)`.
++ * @platform ios 16.0+
++ */
++export const presentationDimmingColor = (color: ColorValue) =>
++  createModifier('presentationDimmingColor', { color });
